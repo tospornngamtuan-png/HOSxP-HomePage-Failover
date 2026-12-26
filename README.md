@@ -1,22 +1,23 @@
 # HOSxP Home Page Failover
 
-โปรแกรม Windows สำหรับทดสอบการเชื่อมต่อ MySQL และเตรียมระบบสลับ URL ของ HOSxP
+โปรแกรม Windows สำหรับตรวจสอบ Host สำรองตามลำดับ แล้วอัปเดต URL หน้า Home Page ใน `sys_var` โดยอัตโนมัติ
 
 ## ตั้งค่าใช้งาน
 
 1. เปิดโปรแกรม แล้วกด **ตั้งค่า / ทดสอบการเชื่อมต่อ** เพื่อเปิดหน้าต่างตั้งค่า
 2. กรอก MySQL Host, Port, Database, Username และ Password
-3. กด **ทดสอบ MySQL** เพื่อทดสอบการเปิด connection เท่านั้น โปรแกรมไม่อ่านหรือเขียนตาราง
-4. กด **บันทึกการตั้งค่า** ได้ แม้ยังไม่ได้ตั้งค่า IP หลัก/สำรอง
-5. หน้าหลักแสดงสถานะ MySQL และ Host/Database ที่เชื่อมต่อ
+3. กำหนด URL เต็มให้ PC1–PC10 ตามลำดับความสำคัญ เช่น `http://172.16.12.251/pthos`; เว้นเครื่องที่ไม่มีได้
+4. กด **บันทึกการตั้งค่า**
+5. กด **ทดสอบ MySQL** เพื่อดูค่า `WEB_ANNOUNCE_URL`, `welcome_page` และสถานะ `use_web_announce`
+6. กด **เริ่มตรวจสอบ**; URL ของ PC ที่เลือกจะถูกเขียนอัตโนมัติ โดยไม่ต้องกรอก URL ที่หน้าหลัก
 
-## เตรียมระบบสลับ URL
+ระบบจะ ping hostname ที่อยู่ใน URL ตามลำดับ PC1, PC2, …, PC10 และใช้ URL ของเครื่องแรกที่ตอบสนอง ถ้า PC ลำดับสูงกว่ากลับมา ระบบจะเลือกเครื่องนั้นอีกครั้ง ถ้าไม่มีเครื่องใดตอบสนอง จะคง URL ล่าสุดไว้
 
-โค้ด SQL สำหรับอ่านและอัปเดต URL เตรียมไว้ใน `main.py` แต่ยังปิดการเริ่มตรวจสอบจนกว่าจะทราบ schema จริง ให้กำหนด `HOMEPAGE_TABLE`, `HOMEPAGE_URL_COLUMN`, `HOMEPAGE_FILTER_COLUMN` และ `HOMEPAGE_FILTER_VALUE` ให้ชี้ไปยังแถว URL เพียงหนึ่งแถว พร้อมกรอก IP หลัก/สำรองและ URL path ในหน้าตั้งค่า จากนั้น build EXE ใหม่
+เมื่อพบ PC ที่ใช้งานได้ ระบบจะตั้ง `WEB_ANNOUNCE_URL` และ `welcome_page` ให้เป็น URL เต็มเดียวกัน พร้อมตั้ง `use_web_announce` เป็น `Y` ใน transaction เดียวกัน หากแถว `use_web_announce` ไม่มีจะเพิ่มให้ แต่ถ้าไม่พบแถว URL ตัวใดตัวหนึ่งจะ rollback และคงข้อมูลเดิม
 
-ตัวอย่าง URL: `http://172.16.12.251/pthos` และ `http://172.16.12.155/pthos`
+การตั้งค่าเดิมที่ใช้ `primary_ip` และ `backup_ip` จะถูกแปลงเป็น URL เต็มของ PC1 และ PC2 โดยอัตโนมัติ
 
-ระบบจะเปลี่ยน URL เมื่อ Host หลัก ping ไม่พบ และเปลี่ยนกลับเมื่อ Host หลักกลับมา โดยจะเขียนฐานข้อมูลเฉพาะเมื่อ URL ต่างจากค่าที่ต้องการ
+หน้าแรกมีตัวเลือก **เปิดโปรแกรมและเริ่มตรวจสอบอัตโนมัติเมื่อเข้า Windows** ซึ่งตั้งค่าผ่าน Windows Run สำหรับบัญชีผู้ใช้ปัจจุบัน
 
 การตั้งค่าถูกเก็บใน `%APPDATA%\HOSxPHomePageFailover\settings.json` และรหัสผ่านเข้ารหัสด้วย Windows DPAPI สำหรับบัญชี Windows ปัจจุบัน
 
@@ -29,9 +30,4 @@ python -m PyInstaller --onefile --windowed --collect-all mysql.connector --name 
 
 ไฟล์จะอยู่ที่ `dist\HOSxP-HomePage-Failover.exe`. ต้อง build บน Windows; ไม่ต้องติดตั้ง Python บนเครื่องปลายทาง.
 
-การทดสอบ connection ต้องมีสิทธิ์เข้าถึง MySQL ที่ระบุ ส่วนระบบสลับ URL ใช้ ICMP ping ดังนั้น firewall/network policy ต้องอนุญาต ICMP ระหว่างเครื่องตรวจสอบกับ Host หลัก
-# HOSxP-HomePage-Failover
-# HOSxP-HomePage-Failover
-# HOSxP-HomePage-Failover
-# HOSxP-HomePage-Failover
-# HOSxP-HomePage-Failover
+บัญชี MySQL ต้องมีสิทธิ์ `SELECT`, `UPDATE` และ `INSERT` บน `sys_var` สำหรับฟังก์ชันทดสอบ/อัปเดต และต้องอนุญาต ICMP ping สำหรับระบบตรวจสอบอัตโนมัติ

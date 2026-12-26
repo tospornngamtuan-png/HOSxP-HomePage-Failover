@@ -1,28 +1,30 @@
 from __future__ import annotations
 
 import ctypes
-import ipaddress
 import json
 import os
 import queue
-import re
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import urlsplit
 
 
 APP_NAME = "HOSxP Home Page Failover"
 CONFIG_PATH = Path(os.environ.get("APPDATA", Path.home())) / "HOSxPHomePageFailover" / "settings.json"
-IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-HOMEPAGE_TABLE = ""
-HOMEPAGE_URL_COLUMN = ""
-HOMEPAGE_FILTER_COLUMN = ""
-HOMEPAGE_FILTER_VALUE = ""
+SYS_VAR_URL_KEY = "WEB_ANNOUNCE_URL"
+SYS_VAR_WELCOME_PAGE_KEY = "welcome_page"
+SYS_VAR_ENABLED_KEY = "use_web_announce"
+SYS_VAR_ENABLED_VALUE = "Y"
+AUTOSTART_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE_NAME = "HOSxPHomePageFailover"
+MAX_PC_COUNT = 10
 
 
 class DataBlob(ctypes.Structure):
@@ -102,19 +104,16 @@ def validate_database_config(config: dict[str, Any]) -> None:
 
 def validate_config(config: dict[str, Any]) -> None:
     validate_database_config(config)
-    required_fields = ("primary_ip", "backup_ip", "url_path")
-    missing = [field for field in required_fields if not str(config.get(field, "")).strip()]
-    if missing:
-        raise ValueError("กรุณากรอก IP หลัก, IP สำรอง และ URL path")
-    for field in ("primary_ip", "backup_ip"):
-        try:
-            ipaddress.ip_address(config[field].strip())
-        except ValueError as exc:
-            raise ValueError(f"{field} ต้องเป็น IP address ที่ถูกต้อง") from exc
-    if config["primary_ip"].strip() == config["backup_ip"].strip():
-        raise ValueError("IP หลักและ IP สำรองต้องไม่เหมือนกัน")
-    if not config["url_path"].startswith("/"):
-        raise ValueError("URL path ต้องขึ้นต้นด้วย / เช่น /pthos")
+    pc_urls = [
+        str(config.get(f"pc{index}_url") or "").strip()
+        for index in range(1, MAX_PC_COUNT + 1)
+    ]
+    if not any(pc_urls):
+        raise ValueError("กรุณากรอก IP ของ PC อย่างน้อย 1 เครื่อง")
+    for index, url in enumerate(pc_urls, start=1):
+        if not url:
+            continue
+        validate_pc_url(url, index)
     try:
         interval = int(config.get("interval", "10"))
     except (TypeError, ValueError) as exc:
@@ -123,29 +122,101 @@ def validate_config(config: dict[str, Any]) -> None:
         raise ValueError("ช่วงเวลาตรวจสอบต้องอยู่ระหว่าง 5 ถึง 3600 วินาที")
 
 
-def homepage_sql_target() -> dict[str, str]:
-    target = {
-        "table": HOMEPAGE_TABLE.strip(),
-        "url_column": HOMEPAGE_URL_COLUMN.strip(),
-        "filter_column": HOMEPAGE_FILTER_COLUMN.strip(),
-        "filter_value": HOMEPAGE_FILTER_VALUE,
-    }
-    if not all(target.values()):
-        raise RuntimeError(
-            "ยังไม่ได้ตั้งค่า SQL สำหรับ URL หน้าเว็บในโค้ด "
-            "(HOMEPAGE_TABLE, HOMEPAGE_URL_COLUMN, HOMEPAGE_FILTER_COLUMN, HOMEPAGE_FILTER_VALUE)"
+def validate_pc_url(url: str, index: int) -> str:
+    normalized = url.strip()
+    try:
+        parsed = urlsplit(normalized)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"URL ของ PC{index} ไม่ถูกต้อง") from exc
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or any(character.isspace() for character in normalized)
+        or (port is not None and not 1 <= port <= 65535)
+    ):
+        raise ValueError(
+            f"URL ของ PC{index} ต้องเป็น URL เต็ม เช่น http://172.16.12.251/pthos"
         )
-    for field in ("table", "url_column", "filter_column"):
-        if not IDENTIFIER_PATTERN.fullmatch(target[field]):
-            raise RuntimeError(f"ค่า {field} ใน SQL สำหรับ URL หน้าเว็บไม่ถูกต้อง")
-    return target
+    return normalized
+
+
+def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
+    normalized = config.copy()
+    legacy_path = str(normalized.get("url_path") or "/pthos")
+    for index, legacy_key in ((1, "primary_ip"), (2, "backup_ip")):
+        pc_key = f"pc{index}_url"
+        if pc_key not in normalized:
+            legacy_ip = str(normalized.get(legacy_key) or "").strip()
+            normalized[pc_key] = f"http://{legacy_ip}{legacy_path}" if legacy_ip else ""
+    for index in range(1, MAX_PC_COUNT + 1):
+        key = f"pc{index}_url"
+        normalized[key] = str(normalized.get(key) or "")
+    normalized.pop("primary_ip", None)
+    normalized.pop("backup_ip", None)
+    normalized.pop("url_path", None)
+    return normalized
+
+
+def configured_hosts(config: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return [
+        (f"PC{index}", url, urlsplit(url).hostname or "")
+        for index in range(1, MAX_PC_COUNT + 1)
+        if (url := str(config.get(f"pc{index}_url") or "").strip())
+    ]
+
+
+def choose_priority_host(
+    hosts: list[tuple[str, str, str]], ping: Callable[[str], bool]
+) -> tuple[str, str] | None:
+    for pc_name, url, hostname in hosts:
+        if ping(hostname):
+            return pc_name, url
+    return None
+
+
+def windows_startup_enabled() -> bool:
+    if os.name != "nt":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY) as key:
+            winreg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def set_windows_startup(enabled: bool) -> None:
+    if os.name != "nt":
+        raise OSError("การตั้งค่าเริ่มพร้อม Windows รองรับเฉพาะ Windows")
+    import winreg
+
+    if enabled:
+        if getattr(sys, "frozen", False):
+            command = subprocess.list2cmdline([sys.executable])
+        else:
+            command = subprocess.list2cmdline(
+                [sys.executable, str(Path(__file__).resolve())]
+            )
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY) as key:
+            winreg.SetValueEx(key, AUTOSTART_VALUE_NAME, 0, winreg.REG_SZ, command)
+        return
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, AUTOSTART_RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.DeleteValue(key, AUTOSTART_VALUE_NAME)
+    except FileNotFoundError:
+        pass
 
 
 def monitor_configuration_error(config: dict[str, Any]) -> str | None:
     try:
         validate_config(config)
-        homepage_sql_target()
-    except (ValueError, RuntimeError) as exc:
+    except ValueError as exc:
         return str(exc)
     return None
 
@@ -164,11 +235,10 @@ def ping_host(host: str, timeout_ms: int = 1500) -> bool:
     return result.returncode == 0
 
 
-def update_url_if_needed(config: dict[str, Any], desired_url: str) -> bool:
+def _connect_database(config: dict[str, Any]):
     import mysql.connector
 
-    target = homepage_sql_target()
-    connection = mysql.connector.connect(
+    return mysql.connector.connect(
         host=config["db_host"].strip(),
         port=int(config.get("db_port", "3306")),
         database=config["db_name"].strip(),
@@ -176,45 +246,109 @@ def update_url_if_needed(config: dict[str, Any], desired_url: str) -> bool:
         password=config["db_password"],
         connection_timeout=5,
     )
-    table = f"`{target['table']}`"
-    url_column = f"`{target['url_column']}`"
-    filter_column = f"`{target['filter_column']}`"
-    cursor = connection.cursor()
+
+
+def _read_sys_var(cursor: Any, sys_name: str) -> str | None:
+    cursor.execute(
+        "SELECT sys_value FROM sys_var WHERE sys_name = %s LIMIT 2",
+        (sys_name,),
+    )
+    rows = cursor.fetchall()
+    if len(rows) > 1:
+        raise RuntimeError(f"พบ sys_var ชื่อ {sys_name} มากกว่า 1 แถว")
+    return rows[0][0] if rows else None
+
+
+def read_homepage_settings(config: dict[str, Any]) -> dict[str, str | None]:
+    connection = _connect_database(config)
     try:
-        cursor.execute(
-            f"SELECT {url_column} FROM {table} WHERE {filter_column} = %s LIMIT 2",
-            (target["filter_value"],),
-        )
-        rows = cursor.fetchall()
-        if len(rows) != 1:
-            raise RuntimeError(f"เงื่อนไขค้นหาแถวต้องพบข้อมูล 1 แถว แต่พบ {len(rows)} แถว")
-        if rows[0][0] == desired_url:
-            return False
-        cursor.execute(
-            f"UPDATE {table} SET {url_column} = %s WHERE {filter_column} = %s AND {url_column} <=> %s",
-            (desired_url, target["filter_value"], rows[0][0]),
-        )
-        if cursor.rowcount != 1:
-            raise RuntimeError("อัปเดตไม่สำเร็จ: ข้อมูลแถวเปลี่ยนระหว่างดำเนินการ")
-        connection.commit()
-        return True
+        cursor = connection.cursor()
+        try:
+            return {
+                "url": _read_sys_var(cursor, SYS_VAR_URL_KEY),
+                "welcome_page": _read_sys_var(cursor, SYS_VAR_WELCOME_PAGE_KEY),
+                "enabled": _read_sys_var(cursor, SYS_VAR_ENABLED_KEY),
+            }
+        finally:
+            cursor.close()
     finally:
-        cursor.close()
         connection.close()
 
 
-def test_database_connection(config: dict[str, Any]) -> None:
-    import mysql.connector
+def update_homepage_settings(config: dict[str, Any], desired_url: str) -> dict[str, Any]:
+    connection = _connect_database(config)
+    cursor = None
+    try:
+        cursor = connection.cursor()
+        current_url = _read_sys_var(cursor, SYS_VAR_URL_KEY)
+        if current_url is None:
+            raise RuntimeError(f"ไม่พบ sys_var ชื่อ {SYS_VAR_URL_KEY}; ยังไม่ได้อัปเดต URL")
+        current_welcome_page = _read_sys_var(cursor, SYS_VAR_WELCOME_PAGE_KEY)
+        if current_welcome_page is None:
+            raise RuntimeError(
+                f"ไม่พบ sys_var ชื่อ {SYS_VAR_WELCOME_PAGE_KEY}; ยังไม่ได้อัปเดต URL"
+            )
+        current_enabled = _read_sys_var(cursor, SYS_VAR_ENABLED_KEY)
 
-    connection = mysql.connector.connect(
-        host=config["db_host"].strip(),
-        port=int(config.get("db_port", "3306")),
-        database=config["db_name"].strip(),
-        user=config["db_user"].strip(),
-        password=config["db_password"],
-        connection_timeout=5,
-    )
-    connection.close()
+        url_changed = current_url != desired_url
+        if url_changed:
+            cursor.execute(
+                "UPDATE sys_var SET sys_value = %s "
+                "WHERE sys_name = %s AND sys_value <=> %s",
+                (desired_url, SYS_VAR_URL_KEY, current_url),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("อัปเดต URL ไม่สำเร็จ: แถว URL เปลี่ยนระหว่างดำเนินการ")
+
+        welcome_page_changed = current_welcome_page != desired_url
+        if welcome_page_changed:
+            cursor.execute(
+                "UPDATE sys_var SET sys_value = %s "
+                "WHERE sys_name = %s AND sys_value <=> %s",
+                (desired_url, SYS_VAR_WELCOME_PAGE_KEY, current_welcome_page),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError(
+                    "อัปเดต welcome_page ไม่สำเร็จ: แถวเปลี่ยนระหว่างดำเนินการ"
+                )
+
+        enabled_changed = current_enabled != SYS_VAR_ENABLED_VALUE
+        if current_enabled is None:
+            cursor.execute(
+                "INSERT INTO sys_var (sys_name, sys_value) VALUES (%s, %s)",
+                (SYS_VAR_ENABLED_KEY, SYS_VAR_ENABLED_VALUE),
+            )
+        elif enabled_changed:
+            cursor.execute(
+                "UPDATE sys_var SET sys_value = %s "
+                "WHERE sys_name = %s AND sys_value <=> %s",
+                (SYS_VAR_ENABLED_VALUE, SYS_VAR_ENABLED_KEY, current_enabled),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError(
+                    "เปิดใช้งานหน้าเว็บไม่สำเร็จ: แถว use_web_announce เปลี่ยนระหว่างดำเนินการ"
+                )
+
+        connection.commit()
+        return {
+            "url": desired_url,
+            "welcome_page": desired_url,
+            "enabled": SYS_VAR_ENABLED_VALUE,
+            "url_changed": url_changed,
+            "welcome_page_changed": welcome_page_changed,
+            "enabled_changed": enabled_changed,
+        }
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        if cursor is not None:
+            cursor.close()
+        connection.close()
+
+
+def test_database_connection(config: dict[str, Any]) -> dict[str, str | None]:
+    return read_homepage_settings(config)
 
 
 def load_config() -> dict[str, Any] | None:
@@ -240,8 +374,8 @@ class FailoverApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("560x390")
-        self.root.minsize(500, 350)
+        self.root.geometry("580x510")
+        self.root.minsize(520, 460)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.stop_event = threading.Event()
         self.worker: threading.Thread | None = None
@@ -256,8 +390,13 @@ class FailoverApp:
         self.host_var = tk.StringVar(value="ยังไม่ทราบ")
         self.url_label_var = tk.StringVar(value="สถานะ URL หน้าเว็บ")
         self.url_var = tk.StringVar(value="ยังไม่ได้ตรวจสอบ")
+        self.welcome_page_var = tk.StringVar(value="ยังไม่ได้ตรวจสอบ")
+        self.enabled_var = tk.StringVar(value="ยังไม่ได้ตรวจสอบ")
+        self.autostart_var = tk.BooleanVar(value=windows_startup_enabled())
         self._build_ui()
         self._load_saved_settings()
+        if self.autostart_var.get():
+            self.root.after(500, self._start_monitor)
         self.root.after(200, self._process_events)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -284,9 +423,20 @@ class FailoverApp:
         ttk.Label(container, textvariable=self.url_var, wraplength=510).grid(
             row=5, column=0, sticky="w"
         )
-
+        ttk.Label(container, text="URL หน้า welcome_page").grid(
+            row=6, column=0, sticky="w", pady=(8, 0)
+        )
+        ttk.Label(container, textvariable=self.welcome_page_var, wraplength=510).grid(
+            row=7, column=0, sticky="w"
+        )
+        ttk.Label(container, text="สถานะเปิดใช้งานหน้าเว็บ (use_web_announce)").grid(
+            row=8, column=0, sticky="w", pady=(8, 0)
+        )
+        ttk.Label(
+            container, textvariable=self.enabled_var, font=("TkDefaultFont", 10, "bold")
+        ).grid(row=9, column=0, sticky="w")
         buttons = ttk.Frame(container)
-        buttons.grid(row=6, column=0, sticky="ew", pady=(16, 8))
+        buttons.grid(row=10, column=0, sticky="ew", pady=(16, 8))
         self.start_button = ttk.Button(
             buttons, text="เริ่มตรวจสอบ", command=self._start_monitor, state="disabled"
         )
@@ -299,10 +449,44 @@ class FailoverApp:
             buttons, text="ตั้งค่า / ทดสอบการเชื่อมต่อ", command=self._open_settings
         )
         self.settings_button.pack(side="right")
+        ttk.Checkbutton(
+            container,
+            text="เปิดโปรแกรมและเริ่มตรวจสอบอัตโนมัติเมื่อเข้า Windows",
+            variable=self.autostart_var,
+            command=self._toggle_autostart,
+        ).grid(row=11, column=0, sticky="w", pady=(2, 6))
 
         self.log = tk.Text(container, height=6, state="disabled", wrap="word")
-        self.log.grid(row=7, column=0, sticky="nsew", pady=(4, 0))
-        container.rowconfigure(7, weight=1)
+        self.log.grid(row=12, column=0, sticky="nsew", pady=(4, 0))
+        container.rowconfigure(12, weight=1)
+
+    def _toggle_autostart(self) -> None:
+        enabled = self.autostart_var.get()
+        if enabled and self.config is not None:
+            error = monitor_configuration_error(self.config)
+            if error is not None:
+                self.autostart_var.set(False)
+                messagebox.showerror("ยังเปิดเริ่มพร้อม Windows ไม่ได้", error)
+                return
+        elif enabled:
+            self.autostart_var.set(False)
+            messagebox.showerror(
+                "ยังเปิดเริ่มพร้อม Windows ไม่ได้",
+                "กรุณาบันทึกการตั้งค่า MySQL และ URL ของ PC อย่างน้อย 1 เครื่องก่อน",
+            )
+            return
+        try:
+            set_windows_startup(enabled)
+        except Exception as exc:
+            self.autostart_var.set(not enabled)
+            messagebox.showerror("ตั้งค่าเริ่มพร้อม Windows ไม่สำเร็จ", str(exc))
+            return
+        self._log(
+            "INFO",
+            "เปิดเริ่มพร้อม Windows แล้ว" if enabled else "ปิดเริ่มพร้อม Windows แล้ว",
+        )
+        if enabled:
+            self._start_monitor()
 
     def _open_settings(self) -> None:
         if self.settings_window is not None and self.settings_window.winfo_exists():
@@ -311,8 +495,8 @@ class FailoverApp:
         window = tk.Toplevel(self.root)
         self.settings_window = window
         window.title("ตั้งค่าการเชื่อมต่อ")
-        window.geometry("650x690")
-        window.minsize(600, 620)
+        window.geometry("780x800")
+        window.minsize(700, 650)
         window.transient(self.root)
         window.protocol("WM_DELETE_WINDOW", self._close_settings)
         container = ttk.Frame(window, padding=14)
@@ -325,9 +509,10 @@ class FailoverApp:
             ("db_name", "Database", ""),
             ("db_user", "Username", ""),
             ("db_password", "Password", ""),
-            ("primary_ip", "Host หลัก (IP)", ""),
-            ("backup_ip", "Host สำรอง (IP)", ""),
-            ("url_path", "URL path", "/pthos"),
+            *[
+                (f"pc{index}_url", f"PC{index} - ลำดับที่ {index} (URL เต็ม)", "")
+                for index in range(1, MAX_PC_COUNT + 1)
+            ],
             ("interval", "ตรวจสอบทุก (วินาที)", "10"),
         ]
         initial = self.config or {}
@@ -345,8 +530,8 @@ class FailoverApp:
 
         ttk.Label(
             container,
-            text="ปุ่มทดสอบจะตรวจเฉพาะการเชื่อมต่อ MySQL ไม่อ่านหรือแก้ไขตาราง\n"
-            "ระบบสลับ URL ยังไม่พร้อมจนกว่าจะกำหนด SQL ในโค้ดเมื่อทราบ schema",
+            text="กรอก URL เต็มแยกแต่ละเครื่อง เช่น http://172.16.12.251/pthos\n"
+            "ระบบ ping ตามลำดับ PC1 → PC10 แล้วใช้ URL ของเครื่องแรกที่ตอบสนอง",
             justify="left",
             wraplength=610,
         ).grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=(8, 10))
@@ -397,6 +582,7 @@ class FailoverApp:
             return
         if config is None:
             return
+        config = normalize_config(config)
         try:
             validate_database_config(config)
         except ValueError:
@@ -416,7 +602,7 @@ class FailoverApp:
             return
         try:
             config = self._collect_config(self.settings_vars, require_failover=False)
-            if config.get("primary_ip") or config.get("backup_ip"):
+            if any(config.get(f"pc{index}_url") for index in range(1, MAX_PC_COUNT + 1)):
                 validate_config(config)
             save_config(config)
         except Exception as exc:
@@ -434,11 +620,16 @@ class FailoverApp:
         self.host_label_var.set("MySQL Host / Database")
         self.url_label_var.set("สถานะ URL หน้าเว็บ")
         self.url_var.set("ยังไม่ได้ตรวจสอบ")
+        self.welcome_page_var.set("ยังไม่ได้ตรวจสอบ")
+        self.enabled_var.set("ยังไม่ได้ตรวจสอบ")
         if self.settings_test_status is not None:
             self.settings_test_status.set("บันทึกการตั้งค่าแล้ว")
         self._log("INFO", f"บันทึกการตั้งค่าแล้ว ({CONFIG_PATH})")
 
     def _test_database(self) -> None:
+        if self.monitoring:
+            messagebox.showerror("กำลังตรวจสอบ", "กรุณาหยุดระบบตรวจสอบก่อนทดสอบการเชื่อมต่อ")
+            return
         try:
             config = self._collect_config(self.settings_vars, require_failover=False)
         except ValueError as exc:
@@ -454,10 +645,15 @@ class FailoverApp:
 
     def _test_database_worker(self, config: dict[str, Any]) -> None:
         try:
-            test_database_connection(config)
-            self.events.put(("DATABASE_CONNECTED", config))
+            settings = test_database_connection(config)
+            self.events.put(("DATABASE_CONNECTED", (config, settings)))
             self.events.put(
-                ("INFO", f"ทดสอบ MySQL สำเร็จ: {config['db_host']} / {config['db_name']}")
+                (
+                    "INFO",
+                    f"ทดสอบ MySQL สำเร็จ: URL={settings['url']}; "
+                    f"welcome_page={settings['welcome_page']}; "
+                    f"use_web_announce={settings['enabled']}",
+                )
             )
         except Exception as exc:
             self.events.put(("CONNECTION_ERROR", str(exc)))
@@ -483,23 +679,42 @@ class FailoverApp:
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")
         self.settings_button.configure(state="disabled")
-        self.status_var.set("กำลังตรวจสอบการเชื่อมต่อ...")
+        self.status_var.set("กำลังตรวจสอบ PC ตามลำดับ...")
 
     def _monitor(self, config: dict[str, Any]) -> None:
-        primary_url = f"http://{config['primary_ip']}{config['url_path']}"
-        backup_url = f"http://{config['backup_ip']}{config['url_path']}"
+        hosts = configured_hosts(config)
         interval = int(config["interval"])
         while not self.stop_event.is_set():
-            primary_up = ping_host(config["primary_ip"])
-            desired_url = primary_url if primary_up else backup_url
-            try:
-                changed = update_url_if_needed(config, desired_url)
-                state = "Host หลักตอบสนอง" if primary_up else "Host หลักไม่ตอบสนอง ใช้ Host สำรอง"
-                self.events.put(("HOMEPAGE_CONNECTED", (desired_url, config)))
-                self.events.put(("INFO", f"{state}; " + ("เปลี่ยน URL เป็น " if changed else "URL ถูกต้องแล้ว: ") + desired_url))
-            except Exception as exc:
-                self.events.put(("CONNECTION_ERROR", str(exc)))
-                self.events.put(("ERROR", f"ตรวจสอบ/อัปเดต MySQL ไม่สำเร็จ: {exc}"))
+            selected_host = choose_priority_host(hosts, ping_host)
+            if selected_host is None:
+                self.events.put(("ALL_HOSTS_DOWN", hosts))
+                self.events.put(
+                    ("ERROR", "PC ทุกเครื่องไม่ตอบสนอง; คง URL ในฐานข้อมูลไว้ตามเดิม")
+                )
+            else:
+                pc_name, desired_url = selected_host
+                host_ip = urlsplit(desired_url).hostname or ""
+                try:
+                    result = update_homepage_settings(config, desired_url)
+                    self.events.put(
+                        ("HOMEPAGE_CONNECTED", (desired_url, pc_name, host_ip))
+                    )
+                    update_note = (
+                        "ซิงค์ URL แล้ว: "
+                        if result["url_changed"] or result["welcome_page_changed"]
+                        else "URL ทั้งสองค่าถูกต้องแล้ว: "
+                    )
+                    if result["enabled_changed"]:
+                        update_note += "เปิด use_web_announce=Y; "
+                    self.events.put(
+                        (
+                            "INFO",
+                            f"{pc_name} ({host_ip}) ตอบสนอง; {update_note}{desired_url}",
+                        )
+                    )
+                except Exception as exc:
+                    self.events.put(("CONNECTION_ERROR", str(exc)))
+                    self.events.put(("ERROR", f"ตรวจสอบ/อัปเดต MySQL ไม่สำเร็จ: {exc}"))
             self.stop_event.wait(interval)
         self.events.put(("STOPPED", ""))
 
@@ -517,16 +732,23 @@ class FailoverApp:
             if level in ("INFO", "ERROR"):
                 self._log(level, text)
             elif level == "DATABASE_CONNECTED":
-                self._show_database_connected(text)
+                config, settings = text
+                self._show_database_connected(config, settings)
             elif level == "HOMEPAGE_CONNECTED":
-                current_url, config = text
-                self._show_homepage_connected(current_url, config)
+                current_url, pc_name, host_ip = text
+                self._show_homepage_connected(current_url, pc_name, host_ip)
+            elif level == "ALL_HOSTS_DOWN":
+                self.status_var.set("ไม่มี PC ตอบสนอง • คง URL เดิมไว้")
+                self.host_label_var.set("สถานะ Host")
+                self.host_var.set(", ".join(name for name, _ in text) + " ไม่ตอบสนอง")
             elif level == "CONNECTION_ERROR":
-                self.status_var.set("เชื่อมต่อ MySQL ไม่สำเร็จ")
+                self.status_var.set("ทดสอบ MySQL / sys_var ไม่สำเร็จ")
                 self.host_label_var.set("MySQL Host / Database")
                 self.host_var.set("ไม่ทราบ")
                 self.url_label_var.set("สถานะ URL หน้าเว็บ")
                 self.url_var.set("ไม่ทราบ")
+                self.welcome_page_var.set("ไม่ทราบ")
+                self.enabled_var.set("ไม่ทราบ")
                 if self.settings_test_status is not None:
                     self.settings_test_status.set(f"ทดสอบไม่สำเร็จ: {text}")
             elif level == "TEST_DONE":
@@ -544,34 +766,49 @@ class FailoverApp:
                 self.start_button.configure(state="normal" if ready else "disabled")
                 self.stop_button.configure(state="disabled")
                 self.settings_button.configure(state="normal")
-                if self.status_var.get() != "เชื่อมต่อ MySQL ไม่สำเร็จ":
+                if self.status_var.get() != "ทดสอบ MySQL / sys_var ไม่สำเร็จ":
                     self.status_var.set("หยุดตรวจสอบ • แสดงสถานะการเชื่อมต่อล่าสุด")
         self.root.after(200, self._process_events)
 
-    def _show_database_connected(self, config: dict[str, Any]) -> None:
+    def _show_database_connected(
+        self, config: dict[str, Any], settings: dict[str, str | None]
+    ) -> None:
         self.status_var.set("เชื่อมต่อ MySQL แล้ว")
         self.host_label_var.set("MySQL Host / Database")
         self.host_var.set(
             f"{config['db_host']}:{config.get('db_port', '3306')} / {config['db_name']}"
         )
         self.url_label_var.set("สถานะ URL หน้าเว็บ")
-        self.url_var.set("ยังไม่ได้ตรวจสอบ URL (ทดสอบเฉพาะการเชื่อมต่อ MySQL)")
+        self.url_var.set(settings["url"] or "ไม่พบแถว WEB_ANNOUNCE_URL")
+        self.welcome_page_var.set(
+            settings["welcome_page"] or "ไม่พบแถว welcome_page"
+        )
+        self.enabled_var.set(self._format_enabled_status(settings["enabled"]))
         if self.settings_test_status is not None:
-            self.settings_test_status.set("เชื่อมต่อ MySQL สำเร็จ")
+            self.settings_test_status.set(
+                f"MySQL เชื่อมต่อแล้ว • URL: {settings['url'] or 'ไม่พบแถว'} • "
+                f"welcome_page: {settings['welcome_page'] or 'ไม่พบแถว'} • "
+                f"use_web_announce: {self._format_enabled_status(settings['enabled'])}"
+            )
 
-    def _show_homepage_connected(self, current_url: str, config: dict[str, Any]) -> None:
+    @staticmethod
+    def _format_enabled_status(value: str | None) -> str:
+        if value is None:
+            return "ไม่พบแถว"
+        if value == SYS_VAR_ENABLED_VALUE:
+            return "เปิดใช้งาน (Y)"
+        return f"ปิด/ค่าไม่ใช่ Y ({value})"
+
+    def _show_homepage_connected(
+        self, current_url: str, pc_name: str, host_ip: str
+    ) -> None:
         self.status_var.set("เชื่อมต่อ MySQL แล้ว")
         self.host_label_var.set("Host หน้าเว็บที่ใช้งาน")
         self.url_label_var.set("URL หน้าเว็บในฐานข้อมูล")
         self.url_var.set(current_url or "(ไม่มี URL)")
-        primary_url = f"http://{config['primary_ip']}{config['url_path']}"
-        backup_url = f"http://{config['backup_ip']}{config['url_path']}"
-        if current_url == primary_url:
-            self.host_var.set(f"Host หลัก ({config['primary_ip']})")
-        elif current_url == backup_url:
-            self.host_var.set(f"Host สำรอง ({config['backup_ip']})")
-        else:
-            self.host_var.set("URL ไม่ตรงกับ Host หลักหรือสำรอง")
+        self.welcome_page_var.set(current_url or "(ไม่มี URL)")
+        self.enabled_var.set("เปิดใช้งาน (Y)")
+        self.host_var.set(f"{pc_name} ({host_ip})")
         if self.settings_test_status is not None:
             self.settings_test_status.set("เชื่อมต่อ MySQL สำเร็จ")
 

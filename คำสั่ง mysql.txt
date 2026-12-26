@@ -1,0 +1,31 @@
+เช็ึคดูว่าใช้ url อะไรอยู่
+SELECT * FROM sys_var WHERE sys_name = 'WEB_ANNOUNCE_URL';
+
+อัพเดทข้อมูล url
+UPDATE sys_var 
+SET sys_value = 'ใส่ url ที่นี่' 
+WHERE sys_name = 'WEB_ANNOUNCE_URL';
+
+เช็คผลหลังอัปเดต: ว่าตรงกันไหม
+SELECT * FROM sys_var WHERE sys_name = 'WEB_ANNOUNCE_URL';
+
+และอย่าลืมเช็กว่าเปิดใช้งานอยู่ด้วย:
+SELECT * FROM sys_var WHERE sys_name = 'use_web_announce';
+
+ถ้าแถวนี้ไม่มีหรือค่าไม่ใช่ Y ให้เพิ่ม/แก้เป็น:
+INSERT INTO sys_var (sys_name, sys_value) VALUES ('use_web_announce', 'Y');
+
+
+
+ปรับพร้อมกันกับระบบหลัก
+2. ปรับค่า home page อีกอัน ด้วย
+-- ดูค่าปัจจุบันก่อน
+SELECT * FROM sys_var WHERE sys_name = 'welcome_page';
+
+-- อัปเดตเป็น URL ใหม่ที่ต้องการ
+UPDATE sys_var 
+SET sys_value = 'ใส่ url ที่นี่' 
+WHERE sys_name = 'welcome_page';
+
+-- แล้วเช็คดู
+SELECT * FROM sys_var WHERE sys_name = 'welcome_page';

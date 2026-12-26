@@ -1,0 +1,65 @@
+
+This file lists modules PyInstaller was not able to find. This does not
+necessarily mean these modules are required for running your program. Both
+Python's standard library and 3rd-party Python packages often conditionally
+import optional modules, some of which may be available only on certain
+platforms.
+
+Types of import:
+* top-level: imported at the top-level - look at these first
+* conditional: imported within an if-statement
+* delayed: imported within a function
+* optional: imported within a try-except-statement
+
+IMPORTANT: Do NOT post this list to the issue-tracker. Use it as a basis for
+            tracking down the missing module yourself. Thanks!
+
+missing module named _posixshmem - imported by multiprocessing.resource_tracker (conditional), multiprocessing.shared_memory (conditional)
+missing module named posix - imported by posixpath (optional), shutil (conditional), importlib._bootstrap_external (conditional), pathlib._os (optional), os (conditional, optional)
+missing module named resource - imported by posix (top-level)
+missing module named _frozen_importlib_external - imported by importlib._bootstrap (delayed), importlib (optional), importlib.abc (optional), zipimport (top-level)
+excluded module named _frozen_importlib - imported by importlib (optional), importlib.abc (optional), zipimport (top-level)
+missing module named 'collections.abc' - imported by _colorize (top-level), selectors (top-level), http.client (top-level), traceback (top-level), importlib.resources.readers (top-level), importlib.resources.abc (top-level), typing (top-level), logging (top-level), importlib.metadata (top-level), importlib.metadata._meta (top-level), importlib.metadata._functools (top-level), inspect (top-level), tracemalloc (top-level), configparser (top-level), asyncio.base_events (top-level), multiprocessing.managers (top-level), asyncio.coroutines (top-level)
+missing module named _scproxy - imported by urllib.request (conditional)
+missing module named pwd - imported by posixpath (delayed, conditional, optional), shutil (delayed, optional), tarfile (optional), pathlib (optional), netrc (delayed, optional), subprocess (delayed, conditional, optional), getpass (delayed, optional)
+missing module named multiprocessing.BufferTooShort - imported by multiprocessing (top-level), multiprocessing.connection (top-level)
+missing module named multiprocessing.AuthenticationError - imported by multiprocessing (top-level), multiprocessing.forkserver (top-level), multiprocessing.connection (top-level)
+missing module named _posixsubprocess - imported by subprocess (conditional), multiprocessing.util (delayed)
+missing module named grp - imported by shutil (delayed, optional), tarfile (optional), pathlib (optional), subprocess (delayed, conditional, optional)
+missing module named multiprocessing.get_context - imported by multiprocessing (top-level), multiprocessing.pool (top-level), multiprocessing.managers (top-level), multiprocessing.sharedctypes (top-level)
+missing module named multiprocessing.TimeoutError - imported by multiprocessing (top-level), multiprocessing.pool (top-level)
+missing module named multiprocessing.set_start_method - imported by multiprocessing (top-level), multiprocessing.spawn (top-level)
+missing module named multiprocessing.get_start_method - imported by multiprocessing (top-level), multiprocessing.spawn (top-level)
+missing module named pyimod02_importers - imported by C:\Users\tostuf\AppData\Local\Programs\Python\Python315\Lib\site-packages\PyInstaller\hooks\rthooks\pyi_rth_pkgutil.py (delayed)
+missing module named vms_lib - imported by platform (delayed, optional)
+missing module named 'dns.resolver' - imported by mysql.connector.pooling (optional)
+missing module named dns - imported by mysql.connector.pooling (optional)
+missing module named 'fido2.pcsc' - imported by mysql.connector.aio.plugins.authentication_webauthn_client (optional), mysql.connector.plugins.authentication_webauthn_client (optional)
+missing module named 'fido2.webauthn' - imported by mysql.connector.aio.plugins.authentication_webauthn_client (optional), mysql.connector.plugins.authentication_webauthn_client (optional)
+missing module named 'fido2.hid' - imported by mysql.connector.aio.plugins.authentication_webauthn_client (optional), mysql.connector.plugins.authentication_webauthn_client (optional)
+missing module named 'fido2.client' - imported by mysql.connector.aio.plugins.authentication_webauthn_client (optional), mysql.connector.plugins.authentication_webauthn_client (optional)
+missing module named 'fido2.cbor' - imported by mysql.connector.plugins.authentication_webauthn_client (optional)
+missing module named oci - imported by mysql.connector.aio.plugins.authentication_oci_client (optional), mysql.connector.plugins.authentication_oci_client (optional)
+missing module named 'cryptography.hazmat' - imported by mysql.connector.aio.plugins.authentication_oci_client (optional), mysql.connector.plugins.authentication_oci_client (optional)
+missing module named 'cryptography.exceptions' - imported by mysql.connector.plugins.authentication_oci_client (optional)
+missing module named gssapi - imported by mysql.connector.aio.plugins.authentication_kerberos_client (optional), mysql.connector.aio.plugins.authentication_ldap_sasl_client (optional), mysql.connector.plugins.authentication_kerberos_client (optional), mysql.connector.plugins.authentication_ldap_sasl_client (optional)
+missing module named sspicon - imported by mysql.connector.aio.plugins.authentication_kerberos_client (optional), mysql.connector.plugins.authentication_kerberos_client (optional)
+missing module named sspi - imported by mysql.connector.aio.plugins.authentication_kerberos_client (optional), mysql.connector.plugins.authentication_kerberos_client (optional)
+missing module named termios - imported by getpass (optional)
+missing module named 'opentelemetry.semconv' - imported by mysql.connector.opentelemetry.constants (optional), mysql.connector.opentelemetry.instrumentation (optional)
+missing module named 'opentelemetry.sdk' - imported by mysql.connector.opentelemetry.constants (optional), mysql.connector.opentelemetry.instrumentation (optional)
+missing module named opentelemetry - imported by mysql.connector.opentelemetry.constants (optional), mysql.connector.opentelemetry.context_propagation (conditional), mysql.connector.opentelemetry.instrumentation (optional)
+missing module named 'opentelemetry.trace' - imported by mysql.connector.opentelemetry.context_propagation (conditional)
+missing module named 'django.db' - imported by mysql.connector.django.base (top-level), mysql.connector.django.client (top-level), mysql.connector.django.creation (top-level), mysql.connector.django.features (top-level), mysql.connector.django.introspection (top-level), mysql.connector.django.operations (top-level), mysql.connector.django.schema (top-level), mysql.connector.django.validation (top-level), mysql.connector.django.compiler (top-level)
+missing module named _mysql_connector - imported by mysql.connector.connection_cext (optional), mysql.connector.cursor_cext (top-level), mysql.connector.django.base (optional), mysql.connector.django.operations (optional)
+missing module named 'django.utils' - imported by mysql.connector.django.base (top-level), mysql.connector.django.features (top-level), mysql.connector.django.introspection (top-level), mysql.connector.django.operations (top-level)
+missing module named 'django.conf' - imported by mysql.connector.django.operations (top-level)
+missing module named django - imported by mysql.connector.django.base (top-level), mysql.connector.django.introspection (top-level)
+missing module named sqlparse - imported by mysql.connector.django.introspection (top-level)
+missing module named 'django.core' - imported by mysql.connector.django.base (top-level)
+missing module named 'dns.exception' - imported by mysql.connector.aio.pooling (optional)
+missing module named 'dns.asyncresolver' - imported by mysql.connector.aio.pooling (optional)
+missing module named fido2 - imported by mysql.connector.aio.plugins.authentication_webauthn_client (optional)
+missing module named cryptography - imported by mysql.connector.aio.plugins.authentication_oci_client (optional)
+missing module named _missing_stdlib_info - imported by traceback (optional)
+missing module named fcntl - imported by pathlib._os (optional), subprocess (optional)
